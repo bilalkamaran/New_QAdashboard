@@ -180,7 +180,13 @@
             el.innerText = text;
         }
 
+        // Same column shape as the AppSheet script's "data"/"cols", so the Supabase table and the
+        // dashboard website show both sources the same way. Internal "_xxx" bookkeeping keys
+        // (page title, date, photos map) are kept out of "data"/"cols" and sent as their own columns.
+        let sendCols = true;
         function postRow(dataObj, onSuccess, onFail) {
+            const clean = {};
+            Object.keys(dataObj).forEach(k => { if (k[0] !== '_') clean[k] = dataObj[k]; });
             const body = {
                 user_name: currentTabName,
                 page_title: dataObj._page_title || document.title || "Kobo Form",
@@ -188,8 +194,9 @@
                 page_url: location.href,
                 source: 'kobo',
                 photos: dataObj._photos || {},
-                data: dataObj
+                data: clean
             };
+            if (sendCols) body.cols = Object.keys(clean).map(k => clean[k] == null ? "" : String(clean[k]));
             GM_xmlhttpRequest({
                 method: "POST",
                 url: REST + '/cases',
@@ -200,6 +207,11 @@
                     if (response.status >= 200 && response.status < 300) return onSuccess();
                     console.error("API Error:", response.status, response.responseText);
                     lastApiError = response.status + " " + (response.responseText || "").slice(0, 250);
+                    // the "cols" column may not exist yet in the table: drop it and retry once, nothing is lost
+                    if (sendCols && /cols/.test(response.responseText || "") && response.status >= 400 && response.status < 500) {
+                        sendCols = false;
+                        return postRow(dataObj, onSuccess, onFail);
+                    }
                     const s = response.status;
                     onFail(s === 0 || s === 408 || s === 429 || s >= 500);
                 },
@@ -315,6 +327,7 @@
 
                     <div style="display: flex; gap: 8px; margin-top: 2px;">
                         <button id="kobo-reset-btn" style="flex: 1; background: ${isDarkMode ? 'rgba(239, 68, 68, 0.2)' : '#fee2e2'}; color: ${isDarkMode ? '#f87171' : '#991b1b'}; border: 1px solid ${isDarkMode ? 'rgba(239, 68, 68, 0.4)' : '#fca5a5'}; padding: 10px 12px; border-radius: 10px; cursor: pointer; font-size: 13px; font-weight: 600;">Reset</button>
+                        <button id="kobo-download-btn" style="flex: 2; background: ${isDarkMode ? 'rgba(22, 163, 74, 0.25)' : '#dcfce7'}; color: ${isDarkMode ? '#4ade80' : '#166534'}; border: 1px solid ${isDarkMode ? 'rgba(34, 197, 94, 0.4)' : '#86efac'}; padding: 10px 12px; border-radius: 10px; cursor: pointer; font-size: 13px; font-weight: 600;">Download CSV</button>
                     </div>
                 </div>
             `;
@@ -390,6 +403,28 @@
                 document.getElementById('kobo-counter-badge').innerText = "0 Saves";
                 document.getElementById('kobo-last-time').innerText = "No data yet";
                 document.getElementById('kobo-last-content').innerHTML = generateCardHtml(null);
+            };
+            document.getElementById('kobo-download-btn').onclick = () => {
+                if (allSavedRows.length === 0) { alert("No data available!"); return; }
+                let allKeysSet = new Set(["_page_title", "_date_time"]);
+                allSavedRows.forEach(rowObj => Object.keys(rowObj).forEach(k => { if (k !== '_photos') allKeysSet.add(k); }));
+                let headers = Array.from(allKeysSet);
+
+                let csvContent = "﻿" + headers.map(h => '"' + h.replace(/"/g, '""') + '"').join(",") + "\n";
+                allSavedRows.forEach(rowObj => {
+                    let rowValues = headers.map(header => '"' + String(rowObj[header] !== undefined ? rowObj[header] : "").replace(/"/g, '""') + '"');
+                    csvContent += rowValues.join(",") + "\n";
+                });
+
+                let blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+                let url = URL.createObjectURL(blob);
+                let a = document.createElement('a');
+                a.href = url;
+                a.download = 'Kobo_Data_Export_' + new Date().toISOString().slice(0, 10) + '.csv';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
             };
         }
 
