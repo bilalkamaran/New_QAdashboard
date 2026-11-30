@@ -3,8 +3,8 @@
 // @namespace   bilalkamaran-qa
 // @version     2.0.0
 // @description Saves KoboToolbox / Enketo form submissions to Supabase (text answers + existing photo links only - no upload)
-// @updateURL   https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
-// @downloadURL https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
+// @updateURL   https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/Kobo_Save_Supabase.user.js
+// @downloadURL https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/Kobo_Save_Supabase.user.js
 // @match       *://ee.kobotoolbox.org/*
 // @match       *://kf.kobotoolbox.org/*
 // @match       *://*.kobotoolbox.org/*
