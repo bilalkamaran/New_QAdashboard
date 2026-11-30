@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        KoboSave Pro API (Supabase)
 // @namespace   bilalkamaran-qa
-// @version     1.5.0
+// @version     1.6.0
 // @description Saves KoboToolbox / Enketo form submissions to Supabase, including photos
 // @updateURL   https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
 // @downloadURL https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
@@ -532,18 +532,31 @@
         }
 
         let submitting = false;
+        let bypassNext = false; // true only for the one re-dispatched click that lets the real Enketo submit through
 
-        document.addEventListener("mousedown", function(e) {
-            if (submitting) return;
+        // IMPORTANT: this listens on "click" (capture phase) and calls preventDefault/stopImmediatePropagation.
+        // Why: Enketo submits and then navigates/clears the page almost immediately. Our photo re-fetch + upload
+        // to Supabase Storage is async and can take a second or two for several photos. If we let the real submit
+        // run right away, the page can be torn down before our uploads finish, which silently kills them and
+        // means finishSubmit() (the part that saves to the panel AND sends the row to Supabase) never runs.
+        // So: intercept the click, do our own work first, THEN re-click the same button to let the real submit happen.
+        document.addEventListener("click", function(e) {
+            if (bypassNext) { bypassNext = false; return; } // this is our own re-dispatched click: let it through
+            if (submitting) { e.preventDefault(); e.stopImmediatePropagation(); return; } // already working on a previous click
+
             let el = e.target;
             while (el) {
                 let textVal = el.innerText ? el.innerText.trim().toLowerCase() : "";
                 if (SUBMIT_WORDS.includes(textVal) || (el.type === 'submit')) {
-                    submitting = true;
                     const scraped = collectAnswers();
                     const fileJobs = scraped.fileJobs;
                     console.log('[KoboSave] submit clicked. fields found:', Object.keys(scraped.values).length, 'photo fields found:', fileJobs.length, fileJobs.map(j => j.label));
-                    if (Object.keys(scraped.values).length === 0 && fileJobs.length === 0) { submitting = false; return; } // nothing answered yet, not a real submit
+                    if (Object.keys(scraped.values).length === 0 && fileJobs.length === 0) return; // nothing answered yet, not a real submit: let it through normally
+
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    submitting = true;
+                    const submitEl = el;
 
                     // Same column order as the AppSheet script: Username, Page_Title, Date_Time, Page_URL, then the form's own answers.
                     const values = Object.assign({
@@ -553,8 +566,15 @@
                         Page_URL: location.href
                     }, scraped.values);
 
+                    function letRealSubmitProceed() {
+                        submitting = false;
+                        bypassNext = true;
+                        submitEl.click(); // re-dispatch: this time our own listener steps aside (bypassNext) and Enketo's real submit runs
+                    }
+
                     if (!fileJobs.length) {
                         finishSubmit(values, {});
+                        letRealSubmitProceed();
                         return;
                     }
 
@@ -567,7 +587,10 @@
                             photos[job.label] = url;
                             if (url) values[job.label] = url;
                             remaining--;
-                            if (remaining === 0) finishSubmit(values, photos);
+                            if (remaining === 0) {
+                                finishSubmit(values, photos);
+                                letRealSubmitProceed();
+                            }
                         });
                     });
                     break;
