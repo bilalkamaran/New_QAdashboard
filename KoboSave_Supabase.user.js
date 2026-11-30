@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name        KoboSave Pro API (Supabase)
 // @namespace   bilalkamaran-qa
-// @version     1.2.0last12
-// @description Saves KoboToolbox / Enketo form submissions to Supabase, including photos
+// @version     2.0.0
+// @description Saves KoboToolbox / Enketo form submissions to Supabase (text answers + existing photo links only - no upload)
 // @updateURL   https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
 // @downloadURL https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
 // @match       *://ee.kobotoolbox.org/*
@@ -18,7 +18,6 @@
     // ** Same Supabase project as the AppSheet script. Only the "source" column tells them apart. **
     const SUPABASE_URL = 'https://uzsevbbgoxtgxfdkiwcy.supabase.co';
     const SUPABASE_KEY = 'sb_publishable_vNkb5nnDwFTq0RwHYZuFMg_MOyGa9r2';
-    const PHOTO_BUCKET = 'kobo-photos';
 
     const REST = SUPABASE_URL + '/rest/v1';
     const authHeaders = {
@@ -29,8 +28,7 @@
 
     let currentTabName = localStorage.getItem('kobo_target_user') || '';
 
-    /* ---------- User verification (same "users" table as AppSheet) ---------- */
-
+    // Same rule as the AppSheet script: the user must already exist in the "users" table.
     function verifyUser(name, onOk, onDenied, onNetworkError) {
         GM_xmlhttpRequest({
             method: "GET",
@@ -47,33 +45,54 @@
                     if (Array.isArray(res) && res.length > 0) onOk();
                     else onDenied();
                 } catch (e) {
+                    console.error("Verification parsing error:", e, txt);
                     onNetworkError("Unexpected answer:\n" + txt.slice(0, 200));
                 }
             },
-            onerror: function(error) { onNetworkError("Could not reach " + SUPABASE_URL); },
+            onerror: function(error) {
+                console.error("Network error during verification:", error);
+                onNetworkError("Could not reach " + SUPABASE_URL);
+            },
             ontimeout: function() { onNetworkError("Timeout: " + SUPABASE_URL + " did not answer."); }
         });
     }
 
     function checkUserAndInitialize() {
-        while (!currentTabName || currentTabName.trim() === "") {
-            let initialUser = prompt("Please enter your username (same one used on AppSheet):");
-            if (initialUser && initialUser.trim() !== "") currentTabName = initialUser.trim();
-            else alert("Username cannot be empty.");
+        while (!currentTabName || currentTabName.trim() === "" || currentTabName === "Default_User") {
+            let initialUser = prompt("Please enter your username:");
+            if (initialUser && initialUser.trim() !== "" && initialUser.trim() !== "Default_User") {
+                currentTabName = initialUser.trim();
+            } else {
+                alert("Username cannot be empty or 'Default_User'. Please enter a valid name.");
+            }
         }
+
         verifyUser(currentTabName,
-            function() { localStorage.setItem('kobo_target_user', currentTabName); initApp(); },
+            function() {
+                localStorage.setItem('kobo_target_user', currentTabName);
+                initApp();
+            },
             function() {
                 alert("Access Denied: The user '" + currentTabName + "' does not exist.");
                 localStorage.removeItem('kobo_target_user');
                 location.reload();
             },
-            function(reason) { alert("Network error: Failed to connect to the database.\n\n" + (reason || "")); }
+            function(reason) {
+                alert("Network error: Failed to connect to the database.\n\n" + (reason || ""));
+            }
         );
     }
 
-    if (!currentTabName) checkUserAndInitialize();
-    else verifyUser(currentTabName, initApp, function() { localStorage.removeItem('kobo_target_user'); checkUserAndInitialize(); }, initApp);
+    if (!currentTabName || currentTabName === "Default_User") {
+        checkUserAndInitialize();
+    } else {
+        verifyUser(currentTabName,
+            function() { initApp(); },
+            function() { localStorage.removeItem('kobo_target_user'); checkUserAndInitialize(); },
+            // Offline but this user was verified before: keep working, rows wait in the pending queue
+            function() { initApp(); }
+        );
+    }
 
     function initApp() {
         let allSavedRows = JSON.parse(localStorage.getItem('kobo_saved_rows') || '[]');
@@ -121,66 +140,12 @@
         `;
         updateThemeStyles();
 
-        /* ---------- Photo upload to Supabase Storage ---------- */
-
-        function extOf(file) {
-            const n = (file.name || '').split('.').pop();
-            if (n && n.length <= 5) return n.toLowerCase();
-            const m = /\/(\w+)$/.exec(file.type || '');
-            return m ? m[1] : 'bin';
-        }
-
-        function putToStorage(file, fieldName, onDone) {
-            const path = currentTabName + '/' + Date.now() + '_' + Math.random().toString(36).slice(2, 7) + '_' +
-                fieldName.replace(/[^a-zA-Z0-9_-]+/g, '_') + '.' + extOf(file);
-            // Uploaded through GM_xmlhttpRequest, not page-context fetch(): Kobo/Enketo's own
-            // Content-Security-Policy only allows the page to talk to its own servers, so a plain
-            // fetch() to supabase.co is silently blocked by the browser before it ever leaves the
-            // page. GM_xmlhttpRequest runs with the userscript manager's own privileges and is not
-            // bound by the page's CSP, exactly like the GM_xmlhttpRequest call that already saves
-            // the row itself successfully.
-            GM_xmlhttpRequest({
-                method: "POST",
-                url: SUPABASE_URL + '/storage/v1/object/' + PHOTO_BUCKET + '/' + encodeURIComponent(path),
-                headers: {
-                    'apikey': SUPABASE_KEY,
-                    'Authorization': 'Bearer ' + SUPABASE_KEY,
-                    'Content-Type': file.type || 'application/octet-stream',
-                    'x-upsert': 'true'
-                },
-                data: file,
-                timeout: 30000,
-                onload: function(resp) {
-                    if (resp.status < 200 || resp.status >= 300) {
-                        console.error('Photo upload failed', fieldName, resp.status, (resp.responseText || '').slice(0, 300));
-                        onDone('');
-                        return;
-                    }
-                    onDone(SUPABASE_URL + '/storage/v1/object/public/' + PHOTO_BUCKET + '/' + encodeURIComponent(path));
-                },
-                onerror: function(err) { console.error('Photo upload network error', fieldName, err); onDone(''); },
-                ontimeout: function() { console.error('Photo upload timeout', fieldName); onDone(''); }
-            });
-        }
-
-        // job = { label, file } for a freshly-picked photo, or { label, url } for an already-stored
-        // one (editing a past submission) that has to be re-fetched from Kobo's own media server first.
-        function uploadPhoto(job, onDone) {
-            if (job.file) { putToStorage(job.file, job.label, onDone); return; }
-            fetch(job.url, { credentials: 'same-origin' })
-                .then(function(resp) { if (!resp.ok) throw new Error(resp.status); return resp.blob(); })
-                .then(function(blob) { putToStorage(blob, job.label, onDone); })
-                .catch(function(err) {
-                    console.error('Could not re-fetch existing photo', job.label, err);
-                    onDone('');
-                });
-        }
-
-        /* ---------- Sending the row to Supabase (same retry-queue pattern as AppSheet) ---------- */
+        /* ---------- Sending to Supabase (same retry-queue pattern as the AppSheet script) ---------- */
 
         function getPending() { return JSON.parse(localStorage.getItem('kobo_pending_rows') || '[]'); }
         function setPending(a) { localStorage.setItem('kobo_pending_rows', JSON.stringify(a)); }
 
+        let sendCols = true;
         let lastApiError = "";
 
         function setSendStatus(kind, text) {
@@ -192,23 +157,16 @@
             el.innerText = text;
         }
 
-        // Same column shape as the AppSheet script's "data"/"cols", so the Supabase table and the
-        // dashboard website show both sources the same way. Internal "_xxx" bookkeeping keys
-        // (page title, date, photos map) are kept out of "data"/"cols" and sent as their own columns.
-        let sendCols = true;
         function postRow(dataObj, onSuccess, onFail) {
-            const clean = {};
-            Object.keys(dataObj).forEach(k => { if (k[0] !== '_') clean[k] = dataObj[k]; });
             const body = {
-                user_name: currentTabName,
-                page_title: dataObj._page_title || document.title || "Kobo Form",
-                date_time: dataObj._date_time || new Date().toLocaleString('en-GB'),
-                page_url: location.href,
+                user_name: dataObj["Username"] || currentTabName,
+                page_title: dataObj["Page_Title"] || document.title || "Kobo Form",
+                date_time: dataObj["Date_Time"] || new Date().toLocaleString('en-GB'),
+                page_url: dataObj["Page_URL"] || location.href,
                 source: 'kobo',
-                photos: dataObj._photos || {},
-                data: clean
+                data: dataObj
             };
-            if (sendCols) body.cols = Object.keys(clean).map(k => clean[k] == null ? "" : String(clean[k]));
+            if (sendCols) body.cols = Object.keys(dataObj).map(k => dataObj[k] == null ? "" : String(dataObj[k]));
             GM_xmlhttpRequest({
                 method: "POST",
                 url: REST + '/cases',
@@ -219,7 +177,6 @@
                     if (response.status >= 200 && response.status < 300) return onSuccess();
                     console.error("API Error:", response.status, response.responseText);
                     lastApiError = response.status + " " + (response.responseText || "").slice(0, 250);
-                    // the "cols" column may not exist yet in the table: drop it and retry once, nothing is lost
                     if (sendCols && /cols/.test(response.responseText || "") && response.status >= 400 && response.status < 500) {
                         sendCols = false;
                         return postRow(dataObj, onSuccess, onFail);
@@ -227,8 +184,8 @@
                     const s = response.status;
                     onFail(s === 0 || s === 408 || s === 429 || s >= 500);
                 },
-                onerror: function(error) { onFail(true); },
-                ontimeout: function() { onFail(true); }
+                onerror: function(error) { console.error("Error sending data to API:", error); onFail(true); },
+                ontimeout: function() { console.error("Timeout sending data to API"); onFail(true); }
             });
         }
 
@@ -250,7 +207,7 @@
                 flushPending();
             }, function(retryable) {
                 if (!retryable) {
-                    setSendStatus('bad', '❌ Database refused a waiting submission:\n' + lastApiError);
+                    setSendStatus('bad', '❌ Database refused a waiting case:\n' + lastApiError);
                     keepRejected(list[0]);
                     setPending(getPending().slice(1));
                     isFlushing = false;
@@ -269,11 +226,11 @@
             }, function(retryable) {
                 if (!retryable) {
                     keepRejected(dataObj);
-                    setSendStatus('bad', '❌ Database refused this submission:\n' + lastApiError);
+                    setSendStatus('bad', '❌ Database refused this case:\n' + lastApiError);
                     return;
                 }
                 const p = getPending(); p.push(dataObj); setPending(p);
-                setSendStatus('wait', '⏳ No connection - ' + p.length + ' submission(s) waiting, will send automatically');
+                setSendStatus('wait', '⏳ No connection - ' + p.length + ' case(s) waiting, will send automatically');
             });
         }
 
@@ -281,10 +238,8 @@
         window.addEventListener('online', flushPending);
         setInterval(flushPending, 30000);
 
-        /* ---------- Panel UI (same look & feel as the AppSheet panel) ---------- */
-
         function renderPanelContent() {
-            const headerBg = isDarkMode ? 'linear-gradient(135deg, #1e293b, #0f172a)' : 'linear-gradient(135deg, #16a34a, #0d9488)';
+            const headerBg = isDarkMode ? 'linear-gradient(135deg, #1e293b, #0f172a)' : 'linear-gradient(135deg, #16a34a, #15803d)';
             const headerColor = '#fff';
             const contentBg = isDarkMode ? 'rgba(15, 23, 42, 0.4)' : 'rgba(255, 255, 255, 0.4)';
             const cardBg = isDarkMode ? 'linear-gradient(145deg, rgba(30, 41, 59, 0.6), rgba(15, 23, 42, 0.7))' : 'linear-gradient(145deg, #ffffff, #f8fafc)';
@@ -301,13 +256,13 @@
             panel.innerHTML = `
                 <div id="kobo-pro-header" style="background: ${headerBg}; color: ${headerColor}; padding: 14px 16px; font-weight: 600; font-size: 14px; display: flex; justify-content: space-between; align-items: center; cursor: grab; border-bottom: 1px solid rgba(255, 255, 255, 0.1);">
                     <div style="display: flex; align-items: center; gap: 8px;">
-                        <span style="font-size: 16px;">📋</span>
-                        <span style="letter-spacing: 0.4px;">Kobo Save</span>
+                        <span style="font-size: 16px;">⚡</span>
+                        <span style="letter-spacing: 0.4px;">Save Data (Kobo)</span>
                     </div>
                     <div style="display: flex; align-items: center; gap: 6px;">
-                        <button id="kobo-theme-btn" title="Toggle Dark/Light Mode" style="background: rgba(255,255,255,0.15); border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; color: #fff; cursor: pointer; font-size: 13px; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center;">${isDarkMode ? '🌞' : '🌙'}</button>
-                        <button id="kobo-minimize-btn" title="Minimize / Expand" style="background: rgba(255,255,255,0.15); border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; color: #fff; cursor: pointer; font-size: 14px; font-weight: bold; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center;">${minimizeIcon}</button>
-                        <button id="kobo-close-btn" title="Close" style="background: rgba(255,255,255,0.15); border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; color: #fff; cursor: pointer; font-size: 16px; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center;">&times;</button>
+                        <button type="button" id="kobo-theme-btn" title="Toggle Dark/Light Mode" style="background: rgba(255,255,255,0.15); border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; color: #fff; cursor: pointer; font-size: 13px; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center;">${isDarkMode ? '🌞' : '🌙'}</button>
+                        <button type="button" id="kobo-minimize-btn" title="Minimize / Expand" style="background: rgba(255,255,255,0.15); border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; color: #fff; cursor: pointer; font-size: 14px; font-weight: bold; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center;">${minimizeIcon}</button>
+                        <button type="button" id="kobo-close-btn" title="Close" style="background: rgba(255,255,255,0.15); border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; color: #fff; cursor: pointer; font-size: 16px; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center;">&times;</button>
                     </div>
                 </div>
 
@@ -329,40 +284,60 @@
 
                     <div style="background: ${cardBg}; border: 1px solid ${cardBorder}; border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px;">
                         <div style="font-size: 12px; font-weight: 600; color: ${isDarkMode ? '#4ade80' : '#16a34a'}; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid ${cardBorder}; padding-bottom: 6px;">
-                            <span>📌 Last Submission</span>
-                            <span id="kobo-last-time" style="font-size: 11px; color: ${subTextColor};">${totalSavesCount > 0 ? "sent" : "No data yet"}</span>
+                            <span>📌 Last Saved Data</span>
+                            <span id="kobo-last-time" style="font-size: 11px; color: ${subTextColor};">${totalSavesCount > 0 && lastSavedData && lastSavedData.Date_Time ? lastSavedData.Date_Time : "No data yet"}</span>
                         </div>
                         <div id="kobo-last-content" style="max-height: 240px; overflow-y: auto; font-size: 12px; color: ${textColor}; display: flex; flex-direction: column; gap: 8px;">
-                            ${generateCardHtml(lastSavedData)}
+                            ${getInitialLastContentHtml()}
                         </div>
                     </div>
 
                     <div style="display: flex; gap: 8px; margin-top: 2px;">
-                        <button id="kobo-reset-btn" style="flex: 1; background: ${isDarkMode ? 'rgba(239, 68, 68, 0.2)' : '#fee2e2'}; color: ${isDarkMode ? '#f87171' : '#991b1b'}; border: 1px solid ${isDarkMode ? 'rgba(239, 68, 68, 0.4)' : '#fca5a5'}; padding: 10px 12px; border-radius: 10px; cursor: pointer; font-size: 13px; font-weight: 600;">Reset</button>
-                        <button id="kobo-download-btn" style="flex: 2; background: ${isDarkMode ? 'rgba(22, 163, 74, 0.25)' : '#dcfce7'}; color: ${isDarkMode ? '#4ade80' : '#166534'}; border: 1px solid ${isDarkMode ? 'rgba(34, 197, 94, 0.4)' : '#86efac'}; padding: 10px 12px; border-radius: 10px; cursor: pointer; font-size: 13px; font-weight: 600;">Download CSV</button>
+                        <button type="button" id="kobo-reset-btn" style="flex: 1; background: ${isDarkMode ? 'rgba(239, 68, 68, 0.2)' : '#fee2e2'}; color: ${isDarkMode ? '#f87171' : '#991b1b'}; border: 1px solid ${isDarkMode ? 'rgba(239, 68, 68, 0.4)' : '#fca5a5'}; padding: 10px 12px; border-radius: 10px; cursor: pointer; font-size: 13px; font-weight: 600;">Reset</button>
+                        <button type="button" id="kobo-download-btn" style="flex: 2; background: ${isDarkMode ? 'rgba(22, 163, 74, 0.25)' : '#dcfce7'}; color: ${isDarkMode ? '#4ade80' : '#166534'}; border: 1px solid ${isDarkMode ? 'rgba(34, 197, 94, 0.4)' : '#86efac'}; padding: 10px 12px; border-radius: 10px; cursor: pointer; font-size: 13px; font-weight: 600;">Download CSV</button>
                     </div>
                 </div>
             `;
             attachEventListeners();
         }
 
-        function escHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+        if (!document.getElementById('kobo-pro-panel')) {
+            document.body.appendChild(panel);
+        }
 
         function generateCardHtml(dataObj) {
             if (!dataObj) return '<span style="color: #94a3b8; font-style: italic;">No records saved yet.</span>';
             let html = "";
             const itemBg = isDarkMode ? 'rgba(15, 23, 42, 0.6)' : '#ffffff';
             const itemBorder = isDarkMode ? 'rgba(255, 255, 255, 0.04)' : '#e2e8f0';
-            let keys = Object.keys(dataObj).filter(k => k[0] !== '_');
+
+            let keys = Object.keys(dataObj);
+            keys.sort((a, b) => {
+                if (a === "Username") return -1;
+                if (b === "Username") return 1;
+                if (a === "Page_Title") return -1;
+                if (b === "Page_Title") return 1;
+                if (a === "Date_Time") return -1;
+                if (b === "Date_Time") return 1;
+                return 0;
+            });
+
+            const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
             keys.forEach(key => {
                 let val = dataObj[key] == null ? "" : String(dataObj[key]);
-                let displayVal = escHtml(val);
-                if (val.startsWith('http')) {
-                    displayVal = `<div style="margin-top: 4px;"><a href="${escHtml(val)}" target="_blank" style="color: #16a34a; text-decoration: underline; font-weight: 600; word-break: break-all;">🖼️ View ↗️</a></div>`;
+                let displayVal = esc(val);
+
+                if (key === "Page_URL") {
+                    displayVal = `<div style="margin-top: 4px;"><a href="${esc(val)}" target="_blank" style="color: #38bdf8; text-decoration: underline; font-weight: 600; word-break: break-all;">🔗 Open Link ↗️</a></div>`;
+                } else if (val.indexOf('/media/get/') !== -1) {
+                    displayVal = `<div style="margin-top: 4px;"><a href="${esc(val)}" target="_blank" style="color: #38bdf8; text-decoration: underline; font-weight: 600; word-break: break-all;">🖼️ View Photo ↗️</a></div>`;
                 }
+                key = esc(key);
+
                 html += `
                     <div style="display: flex; flex-direction: column; background: ${itemBg}; padding: 10px 12px; border-radius: 8px; border: 1px solid ${itemBorder}; gap: 4px;">
-                        <span style="font-weight: 600; color: ${isDarkMode ? '#94a3b8' : '#64748b'}; font-size: 11px; line-height: 1.4;">${escHtml(key)}</span>
+                        <span style="font-weight: 600; color: ${isDarkMode ? '#94a3b8' : '#64748b'}; font-size: 11px; line-height: 1.4;">${key}</span>
                         <span style="color: ${isDarkMode ? '#f1f5f9' : '#0f172a'}; font-size: 12px; word-break: break-word; line-height: 1.4;">${displayVal}</span>
                     </div>
                 `;
@@ -370,7 +345,9 @@
             return html;
         }
 
-        if (!document.getElementById('kobo-pro-panel')) document.body.appendChild(panel);
+        function getInitialLastContentHtml() {
+            return generateCardHtml(lastSavedData);
+        }
 
         let isDragging = false;
         let startX, startY, initialLeft, initialTop;
@@ -384,42 +361,62 @@
                 isDragging = true;
                 header.style.cursor = 'grabbing';
                 const rect = panel.getBoundingClientRect();
-                startX = e.clientX; startY = e.clientY;
-                initialLeft = rect.left; initialTop = rect.top;
+                startX = e.clientX;
+                startY = e.clientY;
+                initialLeft = rect.left;
+                initialTop = rect.top;
                 panel.style.right = 'auto';
                 panel.style.left = initialLeft + 'px';
                 panel.style.top = initialTop + 'px';
                 e.preventDefault();
             };
+
             document.onmousemove = (e) => {
                 if (!isDragging) return;
-                let dx = e.clientX - startX, dy = e.clientY - startY;
+                let dx = e.clientX - startX;
+                let dy = e.clientY - startY;
                 requestAnimationFrame(() => {
                     panel.style.left = (initialLeft + dx) + 'px';
                     panel.style.top = (initialTop + dy) + 'px';
                 });
             };
-            document.onmouseup = () => { if (isDragging) { isDragging = false; header.style.cursor = 'grab'; } };
 
-            document.getElementById('kobo-theme-btn').onclick = () => { isDarkMode = !isDarkMode; updateThemeStyles(); renderPanelContent(); };
+            document.onmouseup = () => {
+                if (isDragging) {
+                    isDragging = false;
+                    header.style.cursor = 'grab';
+                }
+            };
+
+            document.getElementById('kobo-theme-btn').onclick = () => {
+                isDarkMode = !isDarkMode;
+                updateThemeStyles();
+                renderPanelContent();
+            };
+
             document.getElementById('kobo-close-btn').onclick = () => { panel.style.display = 'none'; };
+
             document.getElementById('kobo-minimize-btn').onclick = () => {
                 isMinimized = !isMinimized;
                 const bodyContent = document.getElementById('kobo-body-content');
                 bodyContent.style.display = isMinimized ? 'none' : 'flex';
                 document.getElementById('kobo-minimize-btn').innerText = isMinimized ? '+' : '−';
             };
+
             document.getElementById('kobo-reset-btn').onclick = () => {
-                allSavedRows = []; totalSavesCount = 0; lastSavedData = null;
+                allSavedRows = [];
+                totalSavesCount = 0;
+                lastSavedData = null;
                 localStorage.removeItem('kobo_saved_rows');
                 document.getElementById('kobo-counter-badge').innerText = "0 Saves";
                 document.getElementById('kobo-last-time').innerText = "No data yet";
                 document.getElementById('kobo-last-content').innerHTML = generateCardHtml(null);
             };
+
             document.getElementById('kobo-download-btn').onclick = () => {
                 if (allSavedRows.length === 0) { alert("No data available!"); return; }
-                let allKeysSet = new Set(["_page_title", "_date_time"]);
-                allSavedRows.forEach(rowObj => Object.keys(rowObj).forEach(k => { if (k !== '_photos') allKeysSet.add(k); }));
+                let allKeysSet = new Set(["Username", "Page_Title", "Date_Time", "Page_URL"]);
+                allSavedRows.forEach(rowObj => Object.keys(rowObj).forEach(k => { if (k[0] !== '_') allKeysSet.add(k); }));
                 let headers = Array.from(allKeysSet);
 
                 let csvContent = "﻿" + headers.map(h => '"' + h.replace(/"/g, '""') + '"').join(",") + "\n";
@@ -444,14 +441,11 @@
 
         /* ---------- Reading an Enketo/Kobo form (generic, works across forms) ---------- */
 
-        // The text Enketo puts on the real submit control. Matches the KoboCollect/Enketo webform button.
         const SUBMIT_WORDS = ['submit', 'send', 'finalize'];
 
         function questionContainers() {
-            // Enketo wraps every question in an element carrying the "question" class,
-            // either <label class="question ..."> (text/select/date/file) or <div class="question ...">.
             return Array.from(document.querySelectorAll('.question, label.question, div.question'))
-                .filter(el => el.offsetParent !== null); // skip hidden/irrelevant (not currently shown) questions
+                .filter(el => el.offsetParent !== null);
         }
 
         function labelOf(container, fallbackName) {
@@ -461,30 +455,24 @@
             return text || fallbackName || 'field';
         }
 
-        // Collects every answered question on the page right now.
-        // Returns { values: {label:value}, fileJobs: [{label, file}] }
         function collectAnswers() {
             const values = {};
-            const fileJobs = [];
-            const seen = new Set();
 
             questionContainers().forEach(container => {
                 const fileInput = container.querySelector('input[type="file"]');
                 if (fileInput) {
                     const fallbackName = (fileInput.name || fileInput.getAttribute('data-ref') || '').split('/').pop();
                     const label = labelOf(container, fallbackName);
-                    if (fileInput.files && fileInput.files[0]) {
-                        // A photo freshly picked on this device: we have the real File object.
-                        fileJobs.push({ label, file: fileInput.files[0] });
-                    } else {
-                        // Editing an already-submitted record: Enketo shows the stored photo via
-                        // /media/get/... (same origin, session cookie sent automatically) instead
-                        // of a live File. Fetch that and re-upload it as a Blob.
-                        const img = container.querySelector('.file-preview img');
-                        const dl = container.querySelector('a.btn-download');
-                        const src = (img && img.getAttribute('src')) || (dl && dl.getAttribute('href'));
-                        if (src) fileJobs.push({ label, url: new URL(src, location.href).href });
-                    }
+                    // Reserve the key right here, in the form's own order, same as every other field.
+                    values[label] = '';
+                    // Editing an already-submitted record: Kobo already hosts the photo at this
+                    // same-origin link, so we can just record that link - no upload needed. A
+                    // brand-new, freshly-picked photo has NO link yet (Kobo only creates one once
+                    // the real Submit finishes), so it is left blank here.
+                    const img = container.querySelector('.file-preview img');
+                    const dl = container.querySelector('a.btn-download');
+                    const src = (img && img.getAttribute('src')) || (dl && dl.getAttribute('href'));
+                    if (src) values[label] = new URL(src, location.href).href;
                     return;
                 }
 
@@ -527,62 +515,44 @@
                 }
             });
 
-            return { values, fileJobs };
+            return values;
         }
 
-        let submitting = false;
-
+        // Same simple mousedown listener as the AppSheet script. No photo upload here, so there is
+        // nothing async to wait for - the real Kobo submit proceeds on its own right after this fires.
         document.addEventListener("mousedown", function(e) {
-            if (submitting) return;
+            if (panel.contains(e.target)) return; // never treat a click on our own panel (Reset, Download, etc.) as a form Submit
             let el = e.target;
             while (el) {
                 let textVal = el.innerText ? el.innerText.trim().toLowerCase() : "";
                 if (SUBMIT_WORDS.includes(textVal) || (el.type === 'submit')) {
-                    submitting = true;
-                    const { values, fileJobs } = collectAnswers();
-                    if (Object.keys(values).length === 0 && fileJobs.length === 0) { submitting = false; return; } // nothing answered yet, not a real submit
+                    const scraped = collectAnswers();
+                    const hasRealAnswer = Object.keys(scraped).some(k => scraped[k] !== '');
+                    if (!hasRealAnswer) break; // nothing answered yet, not a real submit
 
-                    values._page_title = document.title || "Kobo Form";
-                    values._date_time = new Date().toLocaleString('en-GB');
+                    // Same column order as the AppSheet script: Username, Page_Title, Date_Time, Page_URL, then the answers.
+                    const rowData = Object.assign({
+                        Username: currentTabName,
+                        Page_Title: document.title || "Kobo Form",
+                        Date_Time: new Date().toLocaleString('en-GB'),
+                        Page_URL: window.location.href
+                    }, scraped);
 
-                    if (!fileJobs.length) {
-                        finishSubmit(values, {});
-                        return;
-                    }
+                    allSavedRows.push(rowData);
+                    totalSavesCount++;
+                    lastSavedData = rowData;
+                    localStorage.setItem('kobo_saved_rows', JSON.stringify(allSavedRows));
 
-                    let remaining = fileJobs.length;
-                    const photos = {};
-                    fileJobs.forEach(job => {
-                        uploadPhoto(job, (url) => {
-                            photos[job.label] = url;
-                            if (url) values[job.label] = url;
-                            remaining--;
-                            if (remaining === 0) finishSubmit(values, photos);
-                        });
-                    });
+                    document.getElementById('kobo-counter-badge').innerText = `${totalSavesCount} Saves`;
+                    document.getElementById('kobo-last-time').innerText = rowData["Date_Time"];
+                    document.getElementById('kobo-last-content').innerHTML = generateCardHtml(lastSavedData);
+
+                    sendToDatabase(rowData);
                     break;
                 }
                 el = el.parentElement;
             }
         }, true);
-
-        function finishSubmit(values, photos) {
-            values._photos = photos;
-            allSavedRows.push(values);
-            totalSavesCount++;
-            lastSavedData = values;
-            localStorage.setItem('kobo_saved_rows', JSON.stringify(allSavedRows));
-
-            const badge = document.getElementById('kobo-counter-badge');
-            if (badge) badge.innerText = `${totalSavesCount} Saves`;
-            const lt = document.getElementById('kobo-last-time');
-            if (lt) lt.innerText = 'sent';
-            const lc = document.getElementById('kobo-last-content');
-            if (lc) lc.innerHTML = generateCardHtml(lastSavedData);
-
-            sendToDatabase(values);
-            submitting = false;
-        }
     }
 
 })();
