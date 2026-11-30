@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        KoboSave Pro API (Supabase)
 // @namespace   bilalkamaran-qa
-// @version     1.9.0
+// @version     1.2.0last12
 // @description Saves KoboToolbox / Enketo form submissions to Supabase, including photos
 // @updateURL   https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
 // @downloadURL https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
@@ -19,8 +19,6 @@
     const SUPABASE_URL = 'https://uzsevbbgoxtgxfdkiwcy.supabase.co';
     const SUPABASE_KEY = 'sb_publishable_vNkb5nnDwFTq0RwHYZuFMg_MOyGa9r2';
     const PHOTO_BUCKET = 'kobo-photos';
-    // Turned off: re-fetching + uploading photos made Submit feel too slow. Flip to true to bring it back.
-    const UPLOAD_PHOTOS = false;
 
     const REST = SUPABASE_URL + '/rest/v1';
     const authHeaders = {
@@ -165,45 +163,13 @@
             });
         }
 
-        // Phone photos from QA forms are often several MB each, which is most of the wait before
-        // the real Kobo submit can go through (we have to hold it back until uploads finish - see
-        // the click handler below). Shrinking each photo before it's sent cuts that wait a lot,
-        // usually without any visible quality loss for a form review. Falls back to the original
-        // blob untouched on any error (not an image, canvas failure, etc.) so nothing is ever lost.
-        const PHOTO_MAX_DIM = 1600;
-        const PHOTO_QUALITY = 0.75;
-        function compressImage(blob) {
-            return new Promise(function(resolve) {
-                if (!blob.type || blob.type.indexOf('image/') !== 0) return resolve(blob);
-                const objUrl = URL.createObjectURL(blob);
-                const img = new Image();
-                img.onload = function() {
-                    URL.revokeObjectURL(objUrl);
-                    const w = img.naturalWidth, h = img.naturalHeight;
-                    if (!w || !h || (w <= PHOTO_MAX_DIM && h <= PHOTO_MAX_DIM)) return resolve(blob);
-                    const scale = PHOTO_MAX_DIM / Math.max(w, h);
-                    const canvas = document.createElement('canvas');
-                    canvas.width = Math.round(w * scale);
-                    canvas.height = Math.round(h * scale);
-                    const ctx = canvas.getContext('2d');
-                    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-                    canvas.toBlob(function(outBlob) { resolve(outBlob || blob); }, 'image/jpeg', PHOTO_QUALITY);
-                };
-                img.onerror = function() { URL.revokeObjectURL(objUrl); resolve(blob); };
-                img.src = objUrl;
-            });
-        }
-
         // job = { label, file } for a freshly-picked photo, or { label, url } for an already-stored
         // one (editing a past submission) that has to be re-fetched from Kobo's own media server first.
         function uploadPhoto(job, onDone) {
-            function proceed(blob) {
-                compressImage(blob).then(function(outBlob) { putToStorage(outBlob, job.label, onDone); });
-            }
-            if (job.file) { proceed(job.file); return; }
+            if (job.file) { putToStorage(job.file, job.label, onDone); return; }
             fetch(job.url, { credentials: 'same-origin' })
                 .then(function(resp) { if (!resp.ok) throw new Error(resp.status); return resp.blob(); })
-                .then(proceed)
+                .then(function(blob) { putToStorage(blob, job.label, onDone); })
                 .catch(function(err) {
                     console.error('Could not re-fetch existing photo', job.label, err);
                     onDone('');
@@ -234,10 +200,10 @@
             const clean = {};
             Object.keys(dataObj).forEach(k => { if (k[0] !== '_') clean[k] = dataObj[k]; });
             const body = {
-                user_name: clean["Username"] || currentTabName,
-                page_title: clean["Page_Title"] || document.title || "Kobo Form",
-                date_time: clean["Date_Time"] || new Date().toLocaleString('en-GB'),
-                page_url: clean["Page_URL"] || location.href,
+                user_name: currentTabName,
+                page_title: dataObj._page_title || document.title || "Kobo Form",
+                date_time: dataObj._date_time || new Date().toLocaleString('en-GB'),
+                page_url: location.href,
                 source: 'kobo',
                 photos: dataObj._photos || {},
                 data: clean
@@ -452,8 +418,8 @@
             };
             document.getElementById('kobo-download-btn').onclick = () => {
                 if (allSavedRows.length === 0) { alert("No data available!"); return; }
-                let allKeysSet = new Set(["Username", "Page_Title", "Date_Time", "Page_URL"]);
-                allSavedRows.forEach(rowObj => Object.keys(rowObj).forEach(k => { if (k[0] !== '_') allKeysSet.add(k); }));
+                let allKeysSet = new Set(["_page_title", "_date_time"]);
+                allSavedRows.forEach(rowObj => Object.keys(rowObj).forEach(k => { if (k !== '_photos') allKeysSet.add(k); }));
                 let headers = Array.from(allKeysSet);
 
                 let csvContent = "﻿" + headers.map(h => '"' + h.replace(/"/g, '""') + '"').join(",") + "\n";
@@ -505,15 +471,8 @@
             questionContainers().forEach(container => {
                 const fileInput = container.querySelector('input[type="file"]');
                 if (fileInput) {
-                    // Photo upload is turned OFF (too slow for how this is used) - skip photo questions
-                    // entirely. Nothing pushed to fileJobs, so the submit handler never waits on them.
-                    if (!UPLOAD_PHOTOS) return;
                     const fallbackName = (fileInput.name || fileInput.getAttribute('data-ref') || '').split('/').pop();
                     const label = labelOf(container, fallbackName);
-                    // Reserve this key RIGHT HERE, in the form's own order. The real URL is filled in later
-                    // (after upload finishes) by just overwriting this same key - that updates its value
-                    // without moving it, so the photo lands in its natural place instead of at the end.
-                    values[label] = '';
                     if (fileInput.files && fileInput.files[0]) {
                         // A photo freshly picked on this device: we have the real File object.
                         fileJobs.push({ label, file: fileInput.files[0] });
@@ -525,7 +484,6 @@
                         const dl = container.querySelector('a.btn-download');
                         const src = (img && img.getAttribute('src')) || (dl && dl.getAttribute('href'));
                         if (src) fileJobs.push({ label, url: new URL(src, location.href).href });
-                        else console.log('[KoboSave] file question found but no picked file and no preview for', label);
                     }
                     return;
                 }
@@ -573,69 +531,33 @@
         }
 
         let submitting = false;
-        let bypassNext = false; // true only for the one re-dispatched click that lets the real Enketo submit through
 
-        // IMPORTANT: this listens on "click" (capture phase) and calls preventDefault/stopImmediatePropagation.
-        // Why: Enketo submits and then navigates/clears the page almost immediately. Our photo re-fetch + upload
-        // to Supabase Storage is async and can take a second or two for several photos. If we let the real submit
-        // run right away, the page can be torn down before our uploads finish, which silently kills them and
-        // means finishSubmit() (the part that saves to the panel AND sends the row to Supabase) never runs.
-        // So: intercept the click, do our own work first, THEN re-click the same button to let the real submit happen.
-        document.addEventListener("click", function(e) {
-            if (bypassNext) { bypassNext = false; return; } // this is our own re-dispatched click: let it through
-            if (submitting) { e.preventDefault(); e.stopImmediatePropagation(); return; } // already working on a previous click
-
+        document.addEventListener("mousedown", function(e) {
+            if (submitting) return;
             let el = e.target;
             while (el) {
                 let textVal = el.innerText ? el.innerText.trim().toLowerCase() : "";
                 if (SUBMIT_WORDS.includes(textVal) || (el.type === 'submit')) {
-                    const scraped = collectAnswers();
-                    const fileJobs = scraped.fileJobs;
-                    console.log('[KoboSave] submit clicked. fields found:', Object.keys(scraped.values).length, 'photo fields found:', fileJobs.length, fileJobs.map(j => j.label));
-                    // Photo questions now reserve an empty placeholder key (so their column lands in the right
-                    // spot), so an empty-string check (not just "key exists") is needed to tell a truly blank
-                    // form from one that's actually been filled in.
-                    const hasRealAnswer = fileJobs.length > 0 || Object.keys(scraped.values).some(k => scraped.values[k] !== '');
-                    if (!hasRealAnswer) return; // nothing answered yet, not a real submit: let it through normally
-
-                    e.preventDefault();
-                    e.stopImmediatePropagation();
                     submitting = true;
-                    const submitEl = el;
+                    const { values, fileJobs } = collectAnswers();
+                    if (Object.keys(values).length === 0 && fileJobs.length === 0) { submitting = false; return; } // nothing answered yet, not a real submit
 
-                    // Same column order as the AppSheet script: Username, Page_Title, Date_Time, Page_URL, then the form's own answers.
-                    const values = Object.assign({
-                        Username: currentTabName,
-                        Page_Title: document.title || "Kobo Form",
-                        Date_Time: new Date().toLocaleString('en-GB'),
-                        Page_URL: location.href
-                    }, scraped.values);
-
-                    function letRealSubmitProceed() {
-                        submitting = false;
-                        bypassNext = true;
-                        submitEl.click(); // re-dispatch: this time our own listener steps aside (bypassNext) and Enketo's real submit runs
-                    }
+                    values._page_title = document.title || "Kobo Form";
+                    values._date_time = new Date().toLocaleString('en-GB');
 
                     if (!fileJobs.length) {
                         finishSubmit(values, {});
-                        letRealSubmitProceed();
                         return;
                     }
 
                     let remaining = fileJobs.length;
                     const photos = {};
                     fileJobs.forEach(job => {
-                        console.log('[KoboSave] uploading photo for', job.label, job.file ? ('file ' + job.file.name + ' ' + job.file.size + 'b') : ('from url ' + job.url));
                         uploadPhoto(job, (url) => {
-                            console.log('[KoboSave] upload result for', job.label, '->', url || '(empty: failed)');
                             photos[job.label] = url;
                             if (url) values[job.label] = url;
                             remaining--;
-                            if (remaining === 0) {
-                                finishSubmit(values, photos);
-                                letRealSubmitProceed();
-                            }
+                            if (remaining === 0) finishSubmit(values, photos);
                         });
                     });
                     break;
