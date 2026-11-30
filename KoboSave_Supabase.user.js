@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        KoboSave Pro API (Supabase)
 // @namespace   bilalkamaran-qa
-// @version     1.7.0
+// @version     1.8.0
 // @description Saves KoboToolbox / Enketo form submissions to Supabase, including photos
 // @updateURL   https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
 // @downloadURL https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
@@ -19,6 +19,8 @@
     const SUPABASE_URL = 'https://uzsevbbgoxtgxfdkiwcy.supabase.co';
     const SUPABASE_KEY = 'sb_publishable_vNkb5nnDwFTq0RwHYZuFMg_MOyGa9r2';
     const PHOTO_BUCKET = 'kobo-photos';
+    // Turned off: re-fetching + uploading photos made Submit feel too slow. Flip to true to bring it back.
+    const UPLOAD_PHOTOS = false;
 
     const REST = SUPABASE_URL + '/rest/v1';
     const authHeaders = {
@@ -503,6 +505,9 @@
             questionContainers().forEach(container => {
                 const fileInput = container.querySelector('input[type="file"]');
                 if (fileInput) {
+                    // Photo upload is turned OFF (too slow for how this is used) - skip photo questions
+                    // entirely. Nothing pushed to fileJobs, so the submit handler never waits on them.
+                    if (!UPLOAD_PHOTOS) return;
                     const fallbackName = (fileInput.name || fileInput.getAttribute('data-ref') || '').split('/').pop();
                     const label = labelOf(container, fallbackName);
                     // Reserve this key RIGHT HERE, in the form's own order. The real URL is filled in later
