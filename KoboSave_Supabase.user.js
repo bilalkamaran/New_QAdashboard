@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        KoboSave Pro API (Supabase)
 // @namespace   bilalkamaran-qa
-// @version     1.2.0
+// @version     1.4.0
 // @description Saves KoboToolbox / Enketo form submissions to Supabase, including photos
 // @updateURL   https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
 // @downloadURL https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
@@ -484,6 +484,7 @@
                         const dl = container.querySelector('a.btn-download');
                         const src = (img && img.getAttribute('src')) || (dl && dl.getAttribute('href'));
                         if (src) fileJobs.push({ label, url: new URL(src, location.href).href });
+                        else console.log('[KoboSave] file question found but no picked file and no preview for', label);
                     }
                     return;
                 }
@@ -539,8 +540,12 @@
                 let textVal = el.innerText ? el.innerText.trim().toLowerCase() : "";
                 if (SUBMIT_WORDS.includes(textVal) || (el.type === 'submit')) {
                     submitting = true;
-                    const { values, fileJobs } = collectAnswers();
-                    if (Object.keys(values).length === 0 && fileJobs.length === 0) { submitting = false; return; } // nothing answered yet, not a real submit
+                    const scraped = collectAnswers();
+                    const fileJobs = scraped.fileJobs;
+                    // "Username" first, same as the AppSheet script, so it also lands first in "cols".
+                    const values = Object.assign({ Username: currentTabName }, scraped.values);
+                    console.log('[KoboSave] submit clicked. fields found:', Object.keys(values).length, 'photo fields found:', fileJobs.length, fileJobs.map(j => j.label));
+                    if (Object.keys(scraped.values).length === 0 && fileJobs.length === 0) { submitting = false; return; } // nothing answered yet, not a real submit
 
                     values._page_title = document.title || "Kobo Form";
                     values._date_time = new Date().toLocaleString('en-GB');
@@ -553,7 +558,9 @@
                     let remaining = fileJobs.length;
                     const photos = {};
                     fileJobs.forEach(job => {
+                        console.log('[KoboSave] uploading photo for', job.label, job.file ? ('file ' + job.file.name + ' ' + job.file.size + 'b') : ('from url ' + job.url));
                         uploadPhoto(job, (url) => {
+                            console.log('[KoboSave] upload result for', job.label, '->', url || '(empty: failed)');
                             photos[job.label] = url;
                             if (url) values[job.label] = url;
                             remaining--;
