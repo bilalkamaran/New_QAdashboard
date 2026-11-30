@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name        KoboSave Pro API (Supabase)
 // @namespace   bilalkamaran-qa
-// @version     2.0.0
-// @description Saves KoboToolbox / Enketo form submissions to Supabase (text answers + existing photo links only - no upload)
+// @version     2.1.0
+// @description Saves KoboToolbox / Enketo form submissions to Supabase (text answers only - no photos at all)
 // @updateURL   https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/Kobo_Save_Supabase.user.js
 // @downloadURL https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/Kobo_Save_Supabase.user.js
 // @match       *://ee.kobotoolbox.org/*
@@ -330,8 +330,6 @@
 
                 if (key === "Page_URL") {
                     displayVal = `<div style="margin-top: 4px;"><a href="${esc(val)}" target="_blank" style="color: #38bdf8; text-decoration: underline; font-weight: 600; word-break: break-all;">🔗 Open Link ↗️</a></div>`;
-                } else if (val.indexOf('/media/get/') !== -1) {
-                    displayVal = `<div style="margin-top: 4px;"><a href="${esc(val)}" target="_blank" style="color: #38bdf8; text-decoration: underline; font-weight: 600; word-break: break-all;">🖼️ View Photo ↗️</a></div>`;
                 }
                 key = esc(key);
 
@@ -461,18 +459,9 @@
             questionContainers().forEach(container => {
                 const fileInput = container.querySelector('input[type="file"]');
                 if (fileInput) {
-                    const fallbackName = (fileInput.name || fileInput.getAttribute('data-ref') || '').split('/').pop();
-                    const label = labelOf(container, fallbackName);
-                    // Reserve the key right here, in the form's own order, same as every other field.
-                    values[label] = '';
-                    // Editing an already-submitted record: Kobo already hosts the photo at this
-                    // same-origin link, so we can just record that link - no upload needed. A
-                    // brand-new, freshly-picked photo has NO link yet (Kobo only creates one once
-                    // the real Submit finishes), so it is left blank here.
-                    const img = container.querySelector('.file-preview img');
-                    const dl = container.querySelector('a.btn-download');
-                    const src = (img && img.getAttribute('src')) || (dl && dl.getAttribute('href'));
-                    if (src) values[label] = new URL(src, location.href).href;
+                    // Photo questions are skipped entirely. Even the edit-mode /media/get/ link
+                    // expires once the Enketo session ends, so there is no usable, lasting photo
+                    // link to save here - only the text answers are captured.
                     return;
                 }
 
