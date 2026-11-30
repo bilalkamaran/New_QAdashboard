@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        KoboSave Pro API (Supabase)
 // @namespace   bilalkamaran-qa
-// @version     1.8.0
+// @version     1.9.0
 // @description Saves KoboToolbox / Enketo form submissions to Supabase, including photos
 // @updateURL   https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
 // @downloadURL https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
@@ -452,8 +452,8 @@
             };
             document.getElementById('kobo-download-btn').onclick = () => {
                 if (allSavedRows.length === 0) { alert("No data available!"); return; }
-                let allKeysSet = new Set(["_page_title", "_date_time"]);
-                allSavedRows.forEach(rowObj => Object.keys(rowObj).forEach(k => { if (k !== '_photos') allKeysSet.add(k); }));
+                let allKeysSet = new Set(["Username", "Page_Title", "Date_Time", "Page_URL"]);
+                allSavedRows.forEach(rowObj => Object.keys(rowObj).forEach(k => { if (k[0] !== '_') allKeysSet.add(k); }));
                 let headers = Array.from(allKeysSet);
 
                 let csvContent = "﻿" + headers.map(h => '"' + h.replace(/"/g, '""') + '"').join(",") + "\n";
