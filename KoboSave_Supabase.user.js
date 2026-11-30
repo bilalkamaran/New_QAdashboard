@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        KoboSave Pro API (Supabase)
 // @namespace   bilalkamaran-qa
-// @version     1.4.0
+// @version     1.5.0
 // @description Saves KoboToolbox / Enketo form submissions to Supabase, including photos
 // @updateURL   https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
 // @downloadURL https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
@@ -200,10 +200,10 @@
             const clean = {};
             Object.keys(dataObj).forEach(k => { if (k[0] !== '_') clean[k] = dataObj[k]; });
             const body = {
-                user_name: currentTabName,
-                page_title: dataObj._page_title || document.title || "Kobo Form",
-                date_time: dataObj._date_time || new Date().toLocaleString('en-GB'),
-                page_url: location.href,
+                user_name: clean["Username"] || currentTabName,
+                page_title: clean["Page_Title"] || document.title || "Kobo Form",
+                date_time: clean["Date_Time"] || new Date().toLocaleString('en-GB'),
+                page_url: clean["Page_URL"] || location.href,
                 source: 'kobo',
                 photos: dataObj._photos || {},
                 data: clean
@@ -542,13 +542,16 @@
                     submitting = true;
                     const scraped = collectAnswers();
                     const fileJobs = scraped.fileJobs;
-                    // "Username" first, same as the AppSheet script, so it also lands first in "cols".
-                    const values = Object.assign({ Username: currentTabName }, scraped.values);
-                    console.log('[KoboSave] submit clicked. fields found:', Object.keys(values).length, 'photo fields found:', fileJobs.length, fileJobs.map(j => j.label));
+                    console.log('[KoboSave] submit clicked. fields found:', Object.keys(scraped.values).length, 'photo fields found:', fileJobs.length, fileJobs.map(j => j.label));
                     if (Object.keys(scraped.values).length === 0 && fileJobs.length === 0) { submitting = false; return; } // nothing answered yet, not a real submit
 
-                    values._page_title = document.title || "Kobo Form";
-                    values._date_time = new Date().toLocaleString('en-GB');
+                    // Same column order as the AppSheet script: Username, Page_Title, Date_Time, Page_URL, then the form's own answers.
+                    const values = Object.assign({
+                        Username: currentTabName,
+                        Page_Title: document.title || "Kobo Form",
+                        Date_Time: new Date().toLocaleString('en-GB'),
+                        Page_URL: location.href
+                    }, scraped.values);
 
                     if (!fileJobs.length) {
                         finishSubmit(values, {});
