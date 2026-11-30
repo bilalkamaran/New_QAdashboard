@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        KoboSave Pro API (Supabase)
 // @namespace   bilalkamaran-qa
-// @version     1.6.0
+// @version     1.7.0
 // @description Saves KoboToolbox / Enketo form submissions to Supabase, including photos
 // @updateURL   https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
 // @downloadURL https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
@@ -163,13 +163,45 @@
             });
         }
 
+        // Phone photos from QA forms are often several MB each, which is most of the wait before
+        // the real Kobo submit can go through (we have to hold it back until uploads finish - see
+        // the click handler below). Shrinking each photo before it's sent cuts that wait a lot,
+        // usually without any visible quality loss for a form review. Falls back to the original
+        // blob untouched on any error (not an image, canvas failure, etc.) so nothing is ever lost.
+        const PHOTO_MAX_DIM = 1600;
+        const PHOTO_QUALITY = 0.75;
+        function compressImage(blob) {
+            return new Promise(function(resolve) {
+                if (!blob.type || blob.type.indexOf('image/') !== 0) return resolve(blob);
+                const objUrl = URL.createObjectURL(blob);
+                const img = new Image();
+                img.onload = function() {
+                    URL.revokeObjectURL(objUrl);
+                    const w = img.naturalWidth, h = img.naturalHeight;
+                    if (!w || !h || (w <= PHOTO_MAX_DIM && h <= PHOTO_MAX_DIM)) return resolve(blob);
+                    const scale = PHOTO_MAX_DIM / Math.max(w, h);
+                    const canvas = document.createElement('canvas');
+                    canvas.width = Math.round(w * scale);
+                    canvas.height = Math.round(h * scale);
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                    canvas.toBlob(function(outBlob) { resolve(outBlob || blob); }, 'image/jpeg', PHOTO_QUALITY);
+                };
+                img.onerror = function() { URL.revokeObjectURL(objUrl); resolve(blob); };
+                img.src = objUrl;
+            });
+        }
+
         // job = { label, file } for a freshly-picked photo, or { label, url } for an already-stored
         // one (editing a past submission) that has to be re-fetched from Kobo's own media server first.
         function uploadPhoto(job, onDone) {
-            if (job.file) { putToStorage(job.file, job.label, onDone); return; }
+            function proceed(blob) {
+                compressImage(blob).then(function(outBlob) { putToStorage(outBlob, job.label, onDone); });
+            }
+            if (job.file) { proceed(job.file); return; }
             fetch(job.url, { credentials: 'same-origin' })
                 .then(function(resp) { if (!resp.ok) throw new Error(resp.status); return resp.blob(); })
-                .then(function(blob) { putToStorage(blob, job.label, onDone); })
+                .then(proceed)
                 .catch(function(err) {
                     console.error('Could not re-fetch existing photo', job.label, err);
                     onDone('');
@@ -473,6 +505,10 @@
                 if (fileInput) {
                     const fallbackName = (fileInput.name || fileInput.getAttribute('data-ref') || '').split('/').pop();
                     const label = labelOf(container, fallbackName);
+                    // Reserve this key RIGHT HERE, in the form's own order. The real URL is filled in later
+                    // (after upload finishes) by just overwriting this same key - that updates its value
+                    // without moving it, so the photo lands in its natural place instead of at the end.
+                    values[label] = '';
                     if (fileInput.files && fileInput.files[0]) {
                         // A photo freshly picked on this device: we have the real File object.
                         fileJobs.push({ label, file: fileInput.files[0] });
@@ -551,7 +587,11 @@
                     const scraped = collectAnswers();
                     const fileJobs = scraped.fileJobs;
                     console.log('[KoboSave] submit clicked. fields found:', Object.keys(scraped.values).length, 'photo fields found:', fileJobs.length, fileJobs.map(j => j.label));
-                    if (Object.keys(scraped.values).length === 0 && fileJobs.length === 0) return; // nothing answered yet, not a real submit: let it through normally
+                    // Photo questions now reserve an empty placeholder key (so their column lands in the right
+                    // spot), so an empty-string check (not just "key exists") is needed to tell a truly blank
+                    // form from one that's actually been filled in.
+                    const hasRealAnswer = fileJobs.length > 0 || Object.keys(scraped.values).some(k => scraped.values[k] !== '');
+                    if (!hasRealAnswer) return; // nothing answered yet, not a real submit: let it through normally
 
                     e.preventDefault();
                     e.stopImmediatePropagation();
