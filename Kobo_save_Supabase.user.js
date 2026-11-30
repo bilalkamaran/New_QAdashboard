@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name        KoboSave Pro API (Supabase)
 // @namespace   bilalkamaran-qa
-// @version     2.1.0
+// @version     2.2.0
 // @description Saves KoboToolbox / Enketo form submissions to Supabase (text answers only - no photos at all)
-// @updateURL   https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/Kobo_save_Supabase.user.js
-// @downloadURL https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/Kobo_save_Supabase.user.js
+// @updateURL   https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/Kobo_Save_Supabase.user.js
+// @downloadURL https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/Kobo_Save_Supabase.user.js
 // @match       *://ee.kobotoolbox.org/*
 // @match       *://kf.kobotoolbox.org/*
 // @match       *://*.kobotoolbox.org/*
@@ -519,11 +519,13 @@
                     const hasRealAnswer = Object.keys(scraped).some(k => scraped[k] !== '');
                     if (!hasRealAnswer) break; // nothing answered yet, not a real submit
 
-                    // Same column order as the AppSheet script: Username, Page_Title, Date_Time, Page_URL, then the answers.
+                    // Same column order AND same date format as the AppSheet script
+                    // (en-US: MM/DD/YYYY h:mm:ss AM/PM), so both sources sort/display the same way.
+                    const now = new Date();
                     const rowData = Object.assign({
                         Username: currentTabName,
                         Page_Title: document.title || "Kobo Form",
-                        Date_Time: new Date().toLocaleString('en-GB'),
+                        Date_Time: `${now.toLocaleDateString('en-US')} ${now.toLocaleTimeString('en-US')}`,
                         Page_URL: window.location.href
                     }, scraped);
 
