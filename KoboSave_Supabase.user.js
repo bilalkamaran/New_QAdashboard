@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        KoboSave Pro API (Supabase)
 // @namespace   bilalkamaran-qa
-// @version     1.0.0
+// @version     1.2.0
 // @description Saves KoboToolbox / Enketo form submissions to Supabase, including photos
 // @updateURL   https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
 // @downloadURL https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoboSave_Supabase.user.js
@@ -133,21 +133,33 @@
         function putToStorage(file, fieldName, onDone) {
             const path = currentTabName + '/' + Date.now() + '_' + Math.random().toString(36).slice(2, 7) + '_' +
                 fieldName.replace(/[^a-zA-Z0-9_-]+/g, '_') + '.' + extOf(file);
-            fetch(SUPABASE_URL + '/storage/v1/object/' + PHOTO_BUCKET + '/' + encodeURIComponent(path), {
-                method: 'POST',
+            // Uploaded through GM_xmlhttpRequest, not page-context fetch(): Kobo/Enketo's own
+            // Content-Security-Policy only allows the page to talk to its own servers, so a plain
+            // fetch() to supabase.co is silently blocked by the browser before it ever leaves the
+            // page. GM_xmlhttpRequest runs with the userscript manager's own privileges and is not
+            // bound by the page's CSP, exactly like the GM_xmlhttpRequest call that already saves
+            // the row itself successfully.
+            GM_xmlhttpRequest({
+                method: "POST",
+                url: SUPABASE_URL + '/storage/v1/object/' + PHOTO_BUCKET + '/' + encodeURIComponent(path),
                 headers: {
                     'apikey': SUPABASE_KEY,
                     'Authorization': 'Bearer ' + SUPABASE_KEY,
                     'Content-Type': file.type || 'application/octet-stream',
                     'x-upsert': 'true'
                 },
-                body: file
-            }).then(function(resp) {
-                if (!resp.ok) { console.error('Photo upload failed', fieldName, resp.status); onDone(''); return; }
-                onDone(SUPABASE_URL + '/storage/v1/object/public/' + PHOTO_BUCKET + '/' + encodeURIComponent(path));
-            }).catch(function(err) {
-                console.error('Photo upload error', fieldName, err);
-                onDone('');
+                data: file,
+                timeout: 30000,
+                onload: function(resp) {
+                    if (resp.status < 200 || resp.status >= 300) {
+                        console.error('Photo upload failed', fieldName, resp.status, (resp.responseText || '').slice(0, 300));
+                        onDone('');
+                        return;
+                    }
+                    onDone(SUPABASE_URL + '/storage/v1/object/public/' + PHOTO_BUCKET + '/' + encodeURIComponent(path));
+                },
+                onerror: function(err) { console.error('Photo upload network error', fieldName, err); onDone(''); },
+                ontimeout: function() { console.error('Photo upload timeout', fieldName); onDone(''); }
             });
         }
 
