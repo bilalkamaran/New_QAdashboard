@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name        KoboSave Pro API (Supabase)
 // @namespace   bilalkamaran-qa
-// @version     2.2.0
+// @version     2.4.0
 // @description Saves KoboToolbox / Enketo form submissions to Supabase (text answers only - no photos at all)
-// @updateURL   https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoBo_save_Supabase.user.js
-// @downloadURL https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/KoBo_save_Supabase.user.js
+// @updateURL   https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/Kobo_Save_Supabase.user.js
+// @downloadURL https://raw.githubusercontent.com/bilalkamaran/New_QAdashboard/main/Kobo_Save_Supabase.user.js
 // @match       *://ee.kobotoolbox.org/*
 // @match       *://kf.kobotoolbox.org/*
 // @match       *://*.kobotoolbox.org/*
@@ -514,7 +514,15 @@
             let el = e.target;
             while (el) {
                 let textVal = el.innerText ? el.innerText.trim().toLowerCase() : "";
-                if (SUBMIT_WORDS.includes(textVal) || (el.type === 'submit')) {
+                // Kobo's real Submit button is <button id="submit-form" class="btn btn-primary">,
+                // so match that exact id first - it's the most reliable signal.
+                // IMPORTANT: the text/type fallback must only match an actual BUTTON element.
+                // Kobo's form-footer bar wraps the button in a container whose own innerText is
+                // ALSO just "Submit" (nothing else visible in that bar) - so without the tagName
+                // check, clicking anywhere in that empty footer area (not the button itself) was
+                // wrongly counted as a real Submit click.
+                const isButtonTag = el.tagName === 'BUTTON';
+                if (el.id === 'submit-form' || (isButtonTag && (SUBMIT_WORDS.includes(textVal) || el.type === 'submit'))) {
                     const scraped = collectAnswers();
                     const hasRealAnswer = Object.keys(scraped).some(k => scraped[k] !== '');
                     if (!hasRealAnswer) break; // nothing answered yet, not a real submit
